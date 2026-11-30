@@ -369,7 +369,7 @@ export const slackLines = {
    */
   problem: (p: Problem, url?: string) => {
     const lines = [`❌ *${p.lead ?? `Stuck at ${p.where}`}*${url ? ` (<${url}|ticket>)` : ""}`, `• ${brief(p.what, 200)}`];
-    for (const w of (p.why ?? []).slice(0, 5)) lines.push(`• ${brief(w, 200)}`);
+    for (const w of (p.why ?? []).slice(0, 5)) lines.push(`• ${brief(w, 300)}`);
     const recent = (p.recent ?? []).filter(Boolean).slice(-3).reverse();
     recent.forEach((r, i) => lines.push(`• ${i === 0 ? "Last seen" : "Before that"}: ${brief(r, 200)}`));
     if (p.tried) lines.push(`• Tried: ${brief(p.tried, 200)}`);
@@ -399,10 +399,16 @@ export const brief = (text: string, max: number): string => {
  * the first few kept. The owner reads this on a phone.
  */
 export function blockerBullets(text: string, max = 5): string[] {
-  const clean = text.replace(/\[evidence-approved\]/g, "").replace(/^Evidence inspection did not pass:\s*/i, "").replace(/\s+/g, " ").trim();
-  const parts = clean.split(/(?<=[.!?])\s+(?=[A-Z0-9`(])/).map((p) => p.trim()).filter((p) => p.length > 3);
-  const keep = parts.filter((p) => !/\b(I'll|I will|Let me|I re-ran|myself)\b|^(Now |Next,?)/i.test(p));
-  const out = (keep.length ? keep : parts).slice(0, max).map((p) => brief(p, 160));
+  const clean = text.replace(/\[evidence-approved\]/g, "").replace(/^Evidence inspection did not pass:\s*/i, "").replace(/\*\*|__/g, "").replace(/\s+/g, " ").trim();
+  // a numbered list ("1. Story 42 is contradicted… 2. …") is the real reasons: one bullet per number, kept whole
+  const numbered = clean.split(/(?:^|\s)\d{1,2}[.)]\s+(?=["“`(A-Z])/);
+  const listed = numbered.length > 2 ? numbered.slice(1) : [];
+  const sentences = (listed.length ? numbered[0] : clean).split(/(?<=[.!?])\s+(?=[A-Z0-9`(])/);
+  const parts = [...sentences, ...listed].map((p) => p.trim()).filter((p) => p.length > 3);
+  // narration and a bare verdict say nothing the owner can act on
+  const filler = (p: string) => /\b(I'll|I will|Let me|I re-ran|myself)\b|^(Now |Next,?)/i.test(p) || /^I (read|checked|inspected|reviewed|looked at|went through)\b/i.test(p) || /^(Evidence|The evidence|Verdict)?\s*(is|:)?\s*(blocked|not approved|rejected|failed)\.?$/i.test(p);
+  const keep = parts.filter((p) => !filler(p));
+  const out = (keep.length ? keep : parts).slice(0, max).map((p) => brief(p, 300));
   return out.length ? out : [brief(clean, 300) || "No reason given."];
 }
 /**
@@ -760,7 +766,7 @@ export function parseEvidenceManifest(raw: unknown): EvidenceManifest | undefine
   });
   // `checks` is what manifests written before user stories called the same list
   const list = Array.isArray(r.stories) ? r.stories : Array.isArray(r.checks) ? r.checks : undefined;
-  const stories = list?.map((c: any): EvidenceStory => ({ actor: c?.actor === "cron" ? "cron" : "user", story: typeof c?.story === "string" ? c.story.trim() : "", status: c?.status === "passed" ? "passed" : c?.status === "failed" ? "failed" : "blocked", expected: typeof c?.expected === "string" ? c.expected : "", observed: typeof c?.observed === "string" ? c.observed : "", items: Array.isArray(c?.items) ? c.items.filter((t: unknown): t is string => typeof t === "string") : [] }));
+  const stories = list?.map((c: any): EvidenceStory => ({ actor: c?.actor === "cron" ? "cron" : "user", story: [c?.story, c?.title, c?.name].find((t): t is string => typeof t === "string" && !!t.trim())?.trim() ?? "", status: c?.status === "passed" ? "passed" : c?.status === "failed" ? "failed" : "blocked", expected: typeof c?.expected === "string" ? c.expected : "", observed: typeof c?.observed === "string" ? c.observed : "", items: Array.isArray(c?.items) ? c.items.filter((t: unknown): t is string => typeof t === "string") : [] }));
   return { ...(r.status === "passed" || r.status === "blocked" ? { status: r.status } : {}), ...(stories ? { stories } : {}), ...(Array.isArray(r.blockers) ? { blockers: r.blockers.map(String) } : {}), kind, summary: typeof r.summary === "string" ? r.summary.trim() : "", seeded: typeof r.seeded === "string" ? r.seeded.trim() : undefined, items };
 }
 
@@ -777,13 +783,20 @@ export function evidenceProblems(m: EvidenceManifest | undefined): string[] {
   if (!m.items.length) issues.push("Evidence contains no captures or output.");
   if (m.kind !== "backend" && !m.items.some(isScreenshot)) issues.push("Frontend evidence needs screenshots of the working feature.");
   if (!m.stories?.length) issues.push("User stories are missing.");
-  for (const c of m.stories ?? []) {
-    if (c.status !== "passed" || !c.story.trim() || !c.expected.trim() || !c.observed.trim()) issues.push(`User story did not pass: ${c.story || "unnamed story"}`);
+  (m.stories ?? []).forEach((c, n) => {
+    // name the story and the exact field at fault, so the owner and the next turn know what to fix
+    const name = c.story ? `"${brief(c.story, 80)}"` : `Story ${n + 1}`;
+    if (!c.story.trim()) issues.push(`Story ${n + 1} has no "story" text: write its trigger and end result in the "story" field.`);
+    if (c.status !== "passed") issues.push(`${name} is marked ${c.status}, not passed.`);
+    const empty = (["expected", "observed"] as const).filter((f) => !c[f].trim());
+    if (empty.length) issues.push(`${name} has an empty "${empty.join('" and "')}" field.`);
     const proof = c.items.map((title) => m.items.find((i) => i.title === title));
-    if (!proof.length || proof.some((i) => !i)) issues.push(`User story has no matching proof: ${c.story}`);
+    const missing = c.items.filter((title) => !m.items.some((i) => i.title === title));
+    if (!c.items.length) issues.push(`${name} lists no items as proof.`);
+    else if (missing.length) issues.push(`${name} points to items that do not exist: ${missing.map((t) => `"${brief(t, 60)}"`).join(", ")}.`);
     // a job on a schedule has no screen to capture, so its story shows the tables and steps instead
-    else if (c.actor === "cron" && !proof.some((i) => i!.diagram || isScreenshot(i!))) issues.push(`A scheduled job's story needs a generated diagram of its data and logic: ${c.story}`);
-  }
+    else if (c.actor === "cron" && !proof.some((i) => i!.diagram || isScreenshot(i!))) issues.push(`${name} is a scheduled job and needs a generated diagram of its data and logic.`);
+  });
   if (m.stories?.length) for (const i of m.items) if (!m.stories.some((c) => c.items.includes(i.title))) issues.push(`Evidence item belongs to no user story: ${i.title}`);
   return issues;
 }

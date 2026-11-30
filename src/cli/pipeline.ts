@@ -1099,7 +1099,7 @@ export async function workTask(taskId: string): Promise<void> {
       updateTask(taskId, { status: "monitoring", activity: waiting, reviewWaitSince: waitSince });
       await notifyTask(taskId, "monitoring", waiting);
       } catch (e) {
-        log(task, `Review loop needs help: ${(e as Error).message}`);
+        log(task, `Review loop needs help: ${[(e as Error).message, ...(problemOf(e, "PR watch").why ?? [])].join(" · ")}`);
         const answer = await ask([slackLines.problem(problemOf(e, "PR watch", { recent: [...recent], ask: "Reply with what to do. The task stays open until a requested reviewer approves and CI passes." }), task.ticket.url)], true);
         recoveryGuidance = `The owner answered on Slack: ${answer}\nRecover the PR review/CI loop using this guidance. Fix and push what is needed; never merge.`;
       }

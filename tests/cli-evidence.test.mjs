@@ -58,7 +58,7 @@ test('evidence holds only user stories: every item shows one, and a scheduled jo
   const problems = (m) => headless.evidenceProblems(headless.parseEvidenceManifest(m));
   const cron = { actor: 'cron', story: 'Every day at 7 AM, Mono syncs appointments', status: 'passed', expected: 'rows upserted', observed: '12 rows upserted', items: ['Run output'] };
   const base = { status: 'passed', kind: 'backend', summary: 'The daily sync ran.', stories: [cron], items: [{ title: 'Run output', image: 'run.png', text: 'upserted 12' }] };
-  assert.deepEqual(problems(base), ["A scheduled job's story needs a generated diagram of its data and logic: Every day at 7 AM, Mono syncs appointments"], 'a terminal image is not a diagram');
+  assert.deepEqual(problems(base), ['"Every day at 7 AM, Mono syncs appointments" is a scheduled job and needs a generated diagram of its data and logic.'], 'a terminal image is not a diagram');
   const diagram = { title: 'How the sync works', image: 'erd.png', diagram: true };
   assert.deepEqual(problems({ ...base, stories: [{ ...cron, items: ['Run output', 'How the sync works'] }], items: [...base.items, diagram] }), []);
   assert.deepEqual(problems({ ...base, stories: [{ ...cron, items: ['Run output', 'Result page'] }], items: [...base.items, { title: 'Result page', image: 'page.png' }] }), [], 'a screenshot of where the result shows also does');

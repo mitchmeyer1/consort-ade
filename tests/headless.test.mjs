@@ -592,3 +592,22 @@ test('headless Grilling carries the resource rules only when resource reports ar
   assert.doesNotMatch(shipPrompt({ ...base, resources: true }), /project info resources/, 'the desktop interview is unchanged');
   assert.doesNotMatch(shipPrompt({ ...base, feature: { ...f, stage: 'Implementing' }, headless: true, resources: true }), /project info resources/);
 });
+
+test('evidence failures say which story and which field, and a numbered verifier list survives whole', async () => {
+  const { blockerBullets, evidenceProblems, parseEvidenceManifest } = await import('../src/shared/headless.ts');
+  const item = { title: 'run', text: 'ok' };
+  const story = (o) => ({ actor: 'user', story: 'An admin saves → it saves', status: 'passed', expected: 'e', observed: 'o', items: ['run'], ...o });
+  const base = { status: 'passed', kind: 'backend', summary: 's', items: [item] };
+  // a story written with "title" instead of "story" is read, not reported as an unnamed failure
+  assert.deepEqual(evidenceProblems(parseEvidenceManifest({ ...base, stories: [{ ...story(), story: undefined, title: 'An admin saves → it saves' }] })), []);
+  const issues = evidenceProblems(parseEvidenceManifest({ ...base, stories: [story({ story: '' }), story({ status: 'failed', observed: '' })] }));
+  assert.ok(issues.some((i) => /^Story 1 has no "story" text/.test(i)), issues.join('|'));
+  assert.ok(issues.some((i) => /"An admin saves → it saves" is marked failed/.test(i)), issues.join('|'));
+  assert.ok(issues.some((i) => /empty "observed" field/.test(i)), issues.join('|'));
+  assert.ok(!issues.some((i) => /unnamed story/.test(i)));
+  const verdict = 'Evidence is **blocked**. I read every image and the run text against the code, SPEC and diff. **1. Story 42 (cron, "a fee Stripe failed to invoice is invoiced that night") is contradicted by its own capture: the run shows the fee skipped because invoice_attempts is 3, but the story says it is invoiced.** 2. Item "member-charges.png" shows the old filter.';
+  const bullets = blockerBullets(verdict);
+  assert.equal(bullets.length, 2, bullets.join('|'));
+  assert.match(bullets[0], /^Story 42 .*invoice_attempts is 3/);
+  assert.match(bullets[1], /^Item "member-charges\.png"/);
+});
