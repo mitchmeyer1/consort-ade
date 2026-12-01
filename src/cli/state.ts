@@ -71,6 +71,8 @@ export type Job = {
   modelPolicy?: import("../shared/cliModels.ts").CliModelPolicy;
   /** never run a turn on Fable, Mythos or Astra: frontier turns run on the strongest model below them (Opus or Sol) */
   noFrontier?: boolean;
+  /** on by default: a ticket the spec writer judges trivial and fully specified drops off Fable and Astra for the rest of its run; false keeps every ticket on them */
+  autoDowngrade?: boolean;
   effortPolicy?: import("../shared/cliTurnPolicy.ts").CliEffortPolicy;
   parallelResearch?: number;
   parallelImplementation?: number;
@@ -134,6 +136,8 @@ export type Task = {
   /** the turn in flight, or the last one: the view shows its model and effort beside the account */
   turn?: { role: string; provider: Provider; model: string; effort: import("../shared/cliTurnPolicy.ts").EffortLevel; startedAt: number };
   /** the planner's [build-effort] for this task: what the build and coordination turns run at unless the scanner pins a level */
+  /** set when the spec writer judged the ticket trivial and fully specified: every later turn, reviews included, stays off Fable and Astra */
+  downgraded?: { reason?: string; at: number };
   plannedEffort?: { level: import("../shared/cliTurnPolicy.ts").EffortLevel; reason?: string; at: number };
   activeProvider?: Provider;
   activeTurns?: { id: string; pid: number; accountId: string; startedAt: number; units?: number }[];

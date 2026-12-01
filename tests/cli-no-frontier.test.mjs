@@ -17,8 +17,9 @@ test('a no-frontier scanner never picks Fable or Astra for any role', () => {
 
 test('the build worker uses the filtered catalog and drops a frontier model a policy names', () => {
   const pipeline = readFileSync(new URL('../src/cli/pipeline.ts', import.meta.url), 'utf8');
-  assert.match(pipeline, /job\.noFrontier \? withoutFrontier\(seedModels\(\)\) : seedModels\(\)/);
-  assert.match(pipeline, /job\.noFrontier && isFrontierModel\(picked\)/);
+  assert.match(pipeline, /const offFrontier = \(\) => !!job\.noFrontier \|\| downgraded;/);
+  assert.match(pipeline, /const models = \(\) => offFrontier\(\) \? withoutFrontier\(seeded\) : seeded;/);
+  assert.match(pipeline, /offFrontier\(\) && isFrontierModel\(picked\)/);
 });
 
 test('the Scanners table says the scanner stays off frontier models', () => {

@@ -9,6 +9,14 @@ If uncertain cross-system behavior, security-sensitive reasoning, a conflicting 
 /** Asked only of Grilling-stage turns, which write the spec: the planner decides how hard the build should think, so the owner is never asked. */
 export const BUILD_EFFORT_RULE = `When you write the spec, end with [build-effort: low|medium|high|xhigh|max — one-line reason]: the reasoning effort the build, its repairs and its evidence should run at. Weigh how much of the codebase the change touches, whether it crosses systems or includes a migration or unfamiliar code, how many stories the spec has, and what the impact check found. A routine change is medium; reserve xhigh and max for work where a wrong assumption is expensive.`;
 
+/** Asked of Grilling-stage turns when the scanner allows it: a trivial, fully specified ticket runs the rest of the way below Fable and Astra. */
+export const DOWNGRADE_RULE = `If the ticket is trivial and fully specified (a small, contained change; the ticket states exactly what to do and how to check it; the impact check found nothing risky; you have no real question for the owner), also emit [downgrade: one-line reason]. Consort then runs the build and every review on the strongest model below Fable and Astra. Do not emit it when any requirement is unclear, the change crosses systems, or it touches a migration, auth, money or member data.`;
+
+export const parseDowngrade = (text: string): { reason?: string } | undefined => {
+  const m = /\[downgrade(?::\s*([^\]\n]*))?\]/i.exec(text);
+  return m ? (m[1]?.trim() ? { reason: m[1].trim() } : {}) : undefined;
+};
+
 export const parseBuildEffort = (text: string): { level: EffortLevel; reason?: string } | undefined => {
   const m = /\[build-effort:\s*(low|medium|high|xhigh|max)\b\s*(?:[—–:-]+\s*([^\]\n]+))?\]/i.exec(text);
   return m ? { level: m[1]!.toLowerCase() as EffortLevel, ...(m[2]?.trim() ? { reason: m[2].trim() } : {}) } : undefined;

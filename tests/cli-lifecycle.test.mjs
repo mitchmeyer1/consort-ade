@@ -1142,3 +1142,43 @@ test('evidence capture and acceptance checks use Sol on Codex-only installs',asy
  }});
  await h.work();assert.ok(evidence.length>=2);assert.ok(evidence.every(m=>/sol/.test(m)),evidence.join(','));
 });
+
+test('a spec writer that finds the ticket trivial downgrades the rest of the run off Fable and Astra', async () => {
+  const claude = headless.seedModels().claude;
+  const seen = [];
+  let n = 0;
+  const h = harness({ task: { feature: { stage: 'Grilling', prs: [], history: [] } }, turn: (o) => {
+    seen.push({ model: o.model, prompt: o.prompt });
+    if (++n === 1) return { text: "[ship-stage: Spec'd | done] [build-effort: low — copy fix] [downgrade: one-line copy change, ticket names the exact string]" };
+    throw halt;
+  } });
+  await assert.rejects(h.work(), e => e === halt);
+  assert.match(seen[0].prompt, /\[downgrade: one-line reason\]/, 'the spec writer is asked');
+  assert.equal(seen[0].model, cliModels.selectCliModel('claude', claude, 'planning'), 'the spec itself is written before the downgrade');
+  assert.ok(!cliModels.isFrontierModel(seen[1].model), `the build plan after the downgrade runs off Fable: ${seen[1].model}`);
+  assert.equal(seen[1].model, cliModels.selectCliModel('claude', cliModels.withoutFrontier(headless.seedModels()).claude, 'frontier'));
+  assert.equal(h.task.downgraded.reason, 'one-line copy change, ticket names the exact string');
+  assert.ok(h.events.some(e => /^ticket comment:[\s\S]*Downgraded/.test(e)), 'the ticket says it was downgraded');
+  assert.ok(!h.messages.some(m => /Downgraded/.test(m.text)), 'Slack is not told');
+});
+
+test('a scanner with auto-downgrade off never asks or downgrades', async () => {
+  const seen = [];
+  let n = 0;
+  const h = harness({ job: { autoDowngrade: false }, task: { feature: { stage: 'Grilling', prs: [], history: [] } }, turn: (o) => {
+    seen.push({ model: o.model, prompt: o.prompt });
+    if (++n === 1) return { text: "[ship-stage: Spec'd | done] [downgrade: trivial]" };
+    throw halt;
+  } });
+  await assert.rejects(h.work(), e => e === halt);
+  assert.doesNotMatch(seen[0].prompt, /\[downgrade:/);
+  assert.equal(h.task.downgraded, undefined);
+  assert.ok(cliModels.isFrontierModel(seen[1].model), 'the build plan stays on Fable');
+});
+
+test('a downgraded task reviews off Fable and Astra', async () => {
+  const seen = [];
+  const h = harness({ task: { downgraded: { at: 1 } }, turn: (o) => { seen.push(o.model); throw halt; } });
+  await assert.rejects(h.work(), e => e === halt);
+  assert.ok(seen.length && seen.every(m => !cliModels.isFrontierModel(m)), `review ran on ${seen}`);
+});

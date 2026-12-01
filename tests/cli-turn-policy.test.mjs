@@ -44,3 +44,10 @@ test('a turn that only repeats its markers is not progress, so the stuck guard c
   assert.equal(turnMoved(built, { ...built, prs: [...built.prs, 'https://github.com/a/b/pull/2'] }, false), true);
   assert.equal(turnMoved(built, { ...built, report: '.consort/report.md', tests: { pass: 3, total: 3 } }, false), true);
 });
+
+test('the downgrade marker reads with or without a reason', async () => {
+  const { parseDowngrade } = await import('../src/shared/cliTurnPolicy.ts');
+  assert.deepEqual(parseDowngrade('spec done [downgrade: one-line copy fix]'), { reason: 'one-line copy fix' });
+  assert.deepEqual(parseDowngrade('[downgrade]'), {});
+  assert.equal(parseDowngrade('no marker'), undefined);
+});

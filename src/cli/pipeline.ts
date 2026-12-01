@@ -10,7 +10,7 @@ import { describeLimit, resetLabel } from "../shared/seatPool.ts";
 import { parseReview, reviewSummary, type ReviewSummary } from "../shared/review.ts";
 import { reviewPolicySection } from "../shared/reviewPolicy.ts";
 import { isFrontierModel, selectCliModel, withoutFrontier, type CliModelRole } from "../shared/cliModels.ts";
-import { MAX_STAGE_TURNS, turnMoved, MODEL_ROLE_RULES, BUILD_EFFORT_RULE, parseBuildEffort, parseModelEscalation, roleEffort, stageModelRole } from "../shared/cliTurnPolicy.ts";
+import { MAX_STAGE_TURNS, turnMoved, MODEL_ROLE_RULES, BUILD_EFFORT_RULE, DOWNGRADE_RULE, parseDowngrade, parseBuildEffort, parseModelEscalation, roleEffort, stageModelRole } from "../shared/cliTurnPolicy.ts";
 import { AccountUnavailableError, COVERED_ACCOUNT, withAgentTurn } from "./capacity";
 import { prepareResearchTasks, readImplementationTasks, recoverImplementation, runImplementation, runResearch, runResourceResearch, type ParallelRun } from "./parallel";
 import type { Resource } from "../shared/resources.ts";
@@ -84,15 +84,24 @@ export async function workTask(taskId: string): Promise<void> {
   const have = providersOf(turnAccounts(state));
   const builderProvider: Provider | undefined = have.claude ? "claude" : have.codex ? "codex" : undefined;
   if (!builderProvider) throw new Error("No AI accounts: run `consort-cli accounts add` first.");
-  // a scanner set to stay off frontier models picks every role, frontier and review included, from the rest of the catalog
-  const models = job.noFrontier ? withoutFrontier(seedModels()) : seedModels();
+  // a scanner set to stay off frontier models, or a ticket the spec writer judged trivial, picks every role, frontier and review included, from the rest of the catalog
+  let downgraded = !job.noFrontier && !!task.downgraded;
+  const canDowngrade = !job.noFrontier && job.autoDowngrade !== false;
+  const offFrontier = () => !!job.noFrontier || downgraded;
+  const seeded = seedModels();
+  const models = () => offFrontier() ? withoutFrontier(seeded) : seeded;
   const modelFor = (provider: Provider, role: CliModelRole) => {
-    const picked = selectCliModel(provider, models[provider], role, job.modelPolicy);
-    return job.noFrontier && isFrontierModel(picked) ? selectCliModel(provider, models[provider], role) : picked;
+    const picked = selectCliModel(provider, models()[provider], role, job.modelPolicy);
+    return offFrontier() && isFrontierModel(picked) ? selectCliModel(provider, models()[provider], role) : picked;
   };
-  const builderModel = modelFor(builderProvider, "planning");
-  const workerModel = modelFor(builderProvider, "implementation");
-  const rotation = cliReviewRotation({ claude: have.claude ? models.claude : undefined, codex: have.codex ? models.codex : undefined }, job.reviewModels);
+  let builderModel = modelFor(builderProvider, "planning");
+  let workerModel = modelFor(builderProvider, "implementation");
+  const setDowngraded = (on: boolean, reason?: string) => {
+    downgraded = on;
+    updateTask(taskId, { downgraded: on ? { ...(reason ? { reason } : {}), at: Date.now() } : undefined });
+    builderModel = modelFor(builderProvider, "planning");
+    workerModel = modelFor(builderProvider, "implementation");
+  };
 
   updateTask(task.id, { pid: process.pid, activity: "starting" });
   task = loadState().tasks.find((t) => t.id === taskId)!;
@@ -254,6 +263,8 @@ export async function workTask(taskId: string): Promise<void> {
     let escalationReason: string | undefined;
     const ordinaryRole = role;
     const escalate = (reason: string) => {
+      // a ticket judged trivial that needs deeper analysis was not trivial: back to Fable and Astra for the rest of the run
+      if (downgraded && !fixedModel) { setDowngraded(false); log(task, `downgrade lifted: ${reason}`); }
       role = "frontier";
       model = modelFor(provider, role);
       escalationReason = reason;
@@ -359,7 +370,7 @@ export async function workTask(taskId: string): Promise<void> {
         quietSince = Date.now();
         usageTimer = setInterval(checkUsage, 60_000);
         deadline = timeoutMs ? setTimeout(() => { timedOut = true; trace.reason = "timeout"; abort.abort(); }, timeoutMs) : undefined;
-        return runTurn({ trace, cwd, prompt: `${HEADLESS_RULES}\n\n${MODEL_ROLE_RULES(role)}${feature.stage === "Grilling" && !resourceTurn ? `\n${BUILD_EFFORT_RULE}` : ""}\n\n${escalationReason ? `Previous attempt needs deeper analysis: ${escalationReason}. Read the saved task artifacts and continue.\n\n` : ""}${typeof prompt === "function" ? prompt(provider) : prompt}${resourceTurn ? "" : `\n\n${ENVIRONMENT_RULES(runEnv)}`}\n\n## Runtime delegation limit\n${delegation}`, model, account: who, resume: session, env: runEnv, signal: abort.signal, readOnly, ...(images?.length ? { images } : {}), ...(resourceTurn ? { offline: true, settingSources: ["user" as const] } : {}), phi: { ...turnPhi(live), task: taskId, ticket: task.ticket.id, base: `origin/${job.base}`, alert: (line: string) => say(line) }, effort, delegateModel: modelFor(provider, "reader"), maxDelegates: reviewUnits - 1, onText: (t) => { quietSince = Date.now(); const line = t.replace(/\s+/g, " ").trim(); log(task, `agent: ${line.slice(0, 200)}`); if (line) noteProgress(line); } });
+        return runTurn({ trace, cwd, prompt: `${HEADLESS_RULES}\n\n${MODEL_ROLE_RULES(role)}${feature.stage === "Grilling" && !resourceTurn ? `\n${BUILD_EFFORT_RULE}${canDowngrade && !downgraded ? `\n${DOWNGRADE_RULE}` : ""}` : ""}\n\n${escalationReason ? `Previous attempt needs deeper analysis: ${escalationReason}. Read the saved task artifacts and continue.\n\n` : ""}${typeof prompt === "function" ? prompt(provider) : prompt}${resourceTurn ? "" : `\n\n${ENVIRONMENT_RULES(runEnv)}`}\n\n## Runtime delegation limit\n${delegation}`, model, account: who, resume: session, env: runEnv, signal: abort.signal, readOnly, ...(images?.length ? { images } : {}), ...(resourceTurn ? { offline: true, settingSources: ["user" as const] } : {}), phi: { ...turnPhi(live), task: taskId, ticket: task.ticket.id, base: `origin/${job.base}`, alert: (line: string) => say(line) }, effort, delegateModel: modelFor(provider, "reader"), maxDelegates: reviewUnits - 1, onText: (t) => { quietSince = Date.now(); const line = t.replace(/\s+/g, " ").trim(); log(task, `agent: ${line.slice(0, 200)}`); if (line) noteProgress(line); } });
       }, reviewUnits, ACCOUNT_SLOT_WAIT_MS); }
       catch (e) {
         if (e instanceof AccountUnavailableError) {
@@ -468,6 +479,12 @@ export async function workTask(taskId: string): Promise<void> {
     // the spec's turns set the build effort; a review or an escalated build turn never resets it
     const planned = feature.stage === "Grilling" ? parseBuildEffort(text) : undefined;
     if (planned) { updateTask(task.id, { plannedEffort: { ...planned, at: Date.now() } }); await note(slackLines.buildEffort(planned.level, planned.reason)); }
+    const easy = feature.stage === "Grilling" && canDowngrade && !downgraded ? parseDowngrade(text) : undefined;
+    if (easy) {
+      setDowngraded(true, easy.reason);
+      log(task, `downgraded off Fable and Astra: ${easy.reason ?? "trivial, fully specified ticket"}; build on ${workerModel}, planning on ${builderModel}`);
+      await note(`⬇️ *Downgraded:* trivial, fully specified ticket; build and reviews run on ${builderModel} and below${easy.reason ? ` · ${easy.reason}` : ""}`);
+    }
     const before = feature;
     if (change) feature = applyShipChange(feature, change, Date.now());
     updateTask(task.id, { feature });
@@ -840,6 +857,8 @@ export async function workTask(taskId: string): Promise<void> {
   if (!pr) { await finish("failed", "In Review without a PR"); await say(slackLines.stuck("the feature reached In Review without a PR")); return; }
 
   // Older workers could mark a PR ready before evidence. Restore draft while preparation is incomplete.
+  const rotation = cliReviewRotation({ claude: have.claude ? models().claude : undefined, codex: have.codex ? models().codex : undefined }, job.reviewModels);
+  if (offFrontier()) log(task, `reviews stay off Fable and Astra: ${rotation.map((r) => `${r.provider}:${r.model}`).join(", ")}`);
   if (task.reviewsDone < rotation.length || !feature.evidenceAt || !task.evidenceValidatedAt) {
     const preparing = await readPr(job.repo, pr);
     if (!preparing.isDraft) await run("gh", ["pr", "ready", String(pr), "--undo"], { cwd: job.repo, timeout: 60_000 });
