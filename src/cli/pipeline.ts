@@ -57,6 +57,8 @@ import { blockAccount, loadState, processAlive, touchAccount, updateTask, WORK_D
 const run = promisify(execFile);
 /** how long a turn waits for a free slot on its chosen login before moving to another */
 const ACCOUNT_SLOT_WAIT_MS = 60_000;
+/** the review model used for a Codex review round while every Codex login is maxed */
+const CODEX_MAXED_REVIEW_MODEL = "claude-opus-5-5";
 const PR_POLL_MS = 3 * 60_000;
 const STUCK_AFTER = 3;
 /** an agent turn that prints nothing for this long is treated as hung and restarted on another account */
@@ -849,8 +851,16 @@ export async function workTask(taskId: string): Promise<void> {
     // a round whose provider has every login blocked runs on the other provider's review model instead of waiting for the reset
     const openOn = (p: Provider) => turnAccounts(loadState()).some((a) => a.provider === p && !(a.blockedUntil && a.blockedUntil > Date.now()));
     const planned = rotation[round - 1];
-    const pick = openOn(planned.provider) ? planned : rotation.find((r) => have[r.provider] && openOn(r.provider)) ?? planned;
-    if (pick !== planned) log(task, `review round ${round}: every ${planned.provider} login is blocked; running it on ${pick.provider}:${pick.model} instead`);
+    // a Codex round whose every login is blocked or at a usage limit runs on Claude Opus instead of waiting for the reset
+    const codexMaxed = async () => {
+      const open = turnAccounts(loadState()).filter((a) => a.provider === "codex" && !(a.blockedUntil && a.blockedUntil > Date.now()));
+      if (!open.length) return true;
+      const usage = await usageFor(open);
+      return open.every((a) => { const u = usage.get(a.id); return !!u && !!usageBlock(u, Date.now()); });
+    };
+    const pick = planned.provider === "codex" && have.claude && await codexMaxed() ? { provider: "claude" as Provider, model: CODEX_MAXED_REVIEW_MODEL }
+      : openOn(planned.provider) ? planned : rotation.find((r) => have[r.provider] && openOn(r.provider)) ?? planned;
+    if (pick !== planned) log(task, `review round ${round}: every ${planned.provider} login is blocked or maxed; running it on ${pick.provider}:${pick.model} instead`);
     const provider: Provider = have[pick.provider] ? pick.provider : builderProvider;
     const model = have[pick.provider] ? pick.model : builderModel;
     log(task, `review round ${round} on ${provider}:${model}`);

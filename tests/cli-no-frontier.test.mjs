@@ -33,5 +33,12 @@ test('the scanner setup questions ask whether a build scanner stays off Fable an
 
 test('a self-review round whose provider is fully blocked runs on the other provider instead of waiting', () => {
   const pipeline = readFileSync(new URL('../src/cli/pipeline.ts', import.meta.url), 'utf8');
-  assert.match(pipeline, /const pick = openOn\(planned\.provider\) \? planned : rotation\.find\(\(r\) => have\[r\.provider\] && openOn\(r\.provider\)\) \?\? planned;/);
+  assert.match(pipeline, /: openOn\(planned\.provider\) \? planned : rotation\.find\(\(r\) => have\[r\.provider\] && openOn\(r\.provider\)\) \?\? planned;/);
+});
+
+test('a Codex review round runs on Claude Opus 5.5 when every Codex login is blocked or at a usage limit', () => {
+  const pipeline = readFileSync(new URL('../src/cli/pipeline.ts', import.meta.url), 'utf8');
+  assert.match(pipeline, /const CODEX_MAXED_REVIEW_MODEL = "claude-opus-5-5";/);
+  assert.match(pipeline, /planned\.provider === "codex" && have\.claude && await codexMaxed\(\) \? \{ provider: "claude" as Provider, model: CODEX_MAXED_REVIEW_MODEL \}/);
+  assert.match(pipeline, /return open\.every\(\(a\) => \{ const u = usage\.get\(a\.id\); return !!u && !!usageBlock\(u, Date\.now\(\)\); \}\);/);
 });
