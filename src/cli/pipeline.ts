@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { applyShipChange, newShipFeature, parseShipMarkers, prNumberFromUrl, shipBranch, shipFolder, shipSlug, stripShipMarkers, type ShipFeature, type ShipTicket } from "../shared/ship.ts";
 import { shipPrompt } from "../shared/shipPrompt.ts";
-import { addTurnCost, blockerBullets, brief, costLine, evidenceApproved, shortUsd, DEFAULT_BLOCK_MS, earliestUnblock, ENVIRONMENT_PROMPT, ENVIRONMENT_RULES, HEADLESS_RULES, EVIDENCE_PROMPT, EVIDENCE_REFRESH_PROMPT, evidenceCurrent, VERIFY_EVIDENCE_PROMPT, parseAskUser, parseReviewerReply, observeReviewBatch, pickAccount, prReadiness, ProblemError, problemOf, REBOOT_PROMPT, RESPOND_TO_REVIEW, REVIEW_QUIET_MS, cliReviewRotation, reviewersWithoutApproval, reviewWaitMessage, seedModels, SLACK_MARKER, slackAsk, slackLines, slackMessage, slackStatus, stripAskUser, type Problem } from "../shared/headless.ts";
+import { addTurnCost, blockerBullets, brief, costLine, evidenceApproved, shortUsd, DEFAULT_BLOCK_MS, earliestUnblock, ENVIRONMENT_PROMPT, ENVIRONMENT_RULES, HEADLESS_RULES, uiFilesOf, EVIDENCE_PROMPT, EVIDENCE_REFRESH_PROMPT, evidenceCurrent, VERIFY_EVIDENCE_PROMPT, parseAskUser, parseReviewerReply, observeReviewBatch, pickAccount, prReadiness, ProblemError, problemOf, REBOOT_PROMPT, RESPOND_TO_REVIEW, REVIEW_QUIET_MS, cliReviewRotation, reviewersWithoutApproval, reviewWaitMessage, seedModels, SLACK_MARKER, slackAsk, slackLines, slackMessage, slackStatus, stripAskUser, type Problem } from "../shared/headless.ts";
 import { describeLimit, resetLabel } from "../shared/seatPool.ts";
 import { parseReview, reviewSummary, type ReviewSummary } from "../shared/review.ts";
 import { reviewPolicySection } from "../shared/reviewPolicy.ts";
@@ -57,6 +57,8 @@ import { blockAccount, loadState, processAlive, touchAccount, updateTask, WORK_D
 const run = promisify(execFile);
 /** how long a turn waits for a free slot on its chosen login before moving to another */
 const ACCOUNT_SLOT_WAIT_MS = 60_000;
+/** how many times a failed evidence check goes back to the capture agent before the owner is asked */
+const EVIDENCE_FIX_TRIES = 2;
 /** the review model used for a Codex review round while every Codex login is maxed */
 const CODEX_MAXED_REVIEW_MODEL = "claude-opus-5-5";
 const PR_POLL_MS = 3 * 60_000;
@@ -240,6 +242,8 @@ export async function workTask(taskId: string): Promise<void> {
   let idle = 0;
   let stageTurns = 0;
   const headOf = () => run("git", ["rev-parse", "HEAD"], { cwd: task.worktree }).then((r) => r.stdout.trim(), () => undefined);
+  // the pages and components this branch changes: evidence must screenshot them in the running app
+  const changedUiFiles = () => run("git", ["diff", "--name-only", `origin/${job.base}...HEAD`], { cwd: task.worktree }).then((r) => uiFilesOf(String(r.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean)), () => [] as string[]);
   let head = await headOf(); // new commits since the last reply count as progress for the stuck guard
   const turn = async (prompt: string | ((provider: Provider) => string), provider: Provider = builderProvider, role: CliModelRole = "planning", resume = true, timeoutMs?: number, cwd = task.worktree, fixedModel?: string, turnEnv?: TaskEnv, smallChange = false): Promise<string> => {
     const crashes = new Map<string, number>(); // failures in unrelated parallel jobs never combine
@@ -910,22 +914,29 @@ export async function workTask(taskId: string): Promise<void> {
     let guidance = "";
     // evidence the PII gate withheld is recaptured without asking the owner, twice; after that the owner hears of it
     let withheldRetries = 0;
+    // a failed check goes back to the capture agent with the checker's blockers, twice, before the owner is asked
+    let fixRetries = 0;
+    const uiFiles = await changedUiFiles();
     for (;;) {
-      activity("gathering evidence");
+      activity(fixRetries ? `fixing evidence (try ${fixRetries + 1} of ${EVIDENCE_FIX_TRIES + 1})` : "gathering evidence");
       let blocked: Problem;
+      // only a failed check is the capture agent's to fix; a timed-out turn or a failed upload goes to the owner with what the agent was doing
+      let checking = false;
       try {
         const browser = await findBrowser();
         const helper = browser ? writeScreenshotHelper(task.worktree, browser) : undefined;
-        const prompt = EVIDENCE_PROMPT({ phi: phiSettings(loadState()).guard, helper: helper ?? "(no browser installed: backend output may be text; frontend screenshots require a browser)", ticketUrl: task.ticket.url, prUrl: prUrl!, worktree: task.worktree, repoRoot: job.repo });
+        const prompt = EVIDENCE_PROMPT({ phi: phiSettings(loadState()).guard, helper: helper ?? "(no browser installed: backend output may be text; frontend screenshots require a browser)", ticketUrl: task.ticket.url, prUrl: prUrl!, worktree: task.worktree, repoRoot: job.repo, uiFiles });
         await resumeEvidenceTurn("Gathering evidence", async (continuation) => {
           const text = await turn(`${prompt}\n\n${guidance}\n\n${continuation}`, builderProvider, "evidence", true, EVIDENCE_TURN_MS);
           await completeReply(text, EVIDENCE_TURN_MS, "evidence");
           return text;
         }, say);
-        validateEvidence(task.worktree);
+        checking = true;
+        validateEvidence(task.worktree, uiFiles);
         activity("checking evidence against acceptance criteria");
         const verification = await resumeEvidenceTurn("Checking evidence", (continuation) => turn(`${VERIFY_EVIDENCE_PROMPT}\n\n${continuation}`, builderProvider, "evidence", false, EVIDENCE_CHECK_MS), say);
         if (!evidenceApproved(verification)) throw new ProblemError({ where: "evidence", what: "The evidence check did not pass", why: blockerBullets(stripAskUser(verification) || parseAskUser(verification).join(" ") || "No approval was returned.") });
+        checking = false;
         const cost = loadState().tasks.find((t) => t.id === taskId)?.cost;
         const evidenceTiming = { startedAt: task.startedAt, endedAt: Date.now() };
         activity("publishing verified evidence to GitHub and the ticket");
@@ -944,12 +955,21 @@ export async function workTask(taskId: string): Promise<void> {
           continue;
         }
         // the validator and the publisher throw plain errors: their message is the reason, one sentence per bullet
-        blocked = e instanceof ProblemError ? problemOf(e, "evidence", { recent: [...recent] }) : { where: "evidence", what: "Evidence was not accepted", why: blockerBullets((e as Error).message), recent: [...recent], ...(problemOf(e, "evidence").error ? { error: problemOf(e, "evidence").error } : {}) };
-        blocked.lead ??= "Evidence blocked. PR not handed off";
-        blocked.ask ??= /API KEY REQUIRED|missing.{0,40}(?:key|credential)|(?:key|credential).{0,40}missing/i.test([blocked.what, ...(blocked.why ?? [])].join(" "))
+        // the agent's progress lines repeat the checker's prose: the owner gets the blockers only
+        const seen = checking ? {} : { recent: [...recent] };
+        blocked = e instanceof ProblemError ? problemOf(e, "evidence", seen) : { where: "evidence", what: "Evidence was not accepted", why: blockerBullets((e as Error).message), ...seen, ...(problemOf(e, "evidence").error ? { error: problemOf(e, "evidence").error } : {}) };
+        const needsKey = /API KEY REQUIRED|missing.{0,40}(?:key|credential)|(?:key|credential).{0,40}missing/i.test([blocked.what, ...(blocked.why ?? [])].join(" "));
+        log(task, `Evidence blocked: ${[blocked.what, ...(blocked.why ?? [])].join(" ")}`);
+        if (checking && !needsKey && fixRetries < EVIDENCE_FIX_TRIES) {
+          fixRetries++;
+          guidance = `The previous evidence attempt failed its check. Fix exactly these, recapture what they name, and keep every capture that was fine:\n${[blocked.what, ...(blocked.why ?? [])].map((l) => `- ${l}`).join("\n")}`;
+          await note(`🔁 Evidence check failed; fixing it automatically (try ${fixRetries + 1} of ${EVIDENCE_FIX_TRIES + 1}):\n${(blocked.why ?? [blocked.what]).map((l) => `• ${l}`).join("\n")}`);
+          continue;
+        }
+        blocked.lead ??= fixRetries ? `Evidence blocked after ${fixRetries + 1} tries. PR not handed off` : "Evidence blocked. PR not handed off";
+        blocked.ask ??= needsKey
           ? `The evidence reports missing credentials. Confirm the required credentials are available in \`${job.repo}/.env\` on this machine, then reply "done". Never send secrets in Slack.`
           : `Reply with guidance for the specific failure above, or "retry" to rerun the evidence checks. Acceptance checks are still required. Never send secrets in Slack.`;
-        log(task, `Evidence blocked: ${[blocked.what, ...(blocked.why ?? [])].join(" ")}`);
       }
       const answer = await ask([slackLines.problem(blocked, task.ticket.url)], true);
       guidance = `The previous evidence attempt failed: ${[blocked.what, ...(blocked.why ?? []), blocked.error ?? ""].join("\n")}\nThe owner answered on Slack: ${answer}\nApply the answer, rerun the feature, and replace failed captures with working proof. The answer does not waive acceptance checks. Use existing required root env variables without another approval when covered by the sub-dollar AI allowance. If a key was missing, copy only that named variable after the owner confirms it is ready; never expose secret values.`;
@@ -1005,11 +1025,12 @@ export async function workTask(taskId: string): Promise<void> {
     const browser = await findBrowser();
     const helper = browser ? writeScreenshotHelper(task.worktree, browser) : undefined;
     const prompt = EVIDENCE_REFRESH_PROMPT({ phi: phiSettings(loadState()).guard, helper: helper ?? "(no browser installed: backend output may be text; frontend screenshots require a browser)", prUrl: prUrl!, pr, since: saved.evidenceHead });
-    const reply = await resumeEvidenceTurn("Updating evidence", async (continuation) => {
-      const text = await turn(`${prompt}\n\n${continuation}`, builderProvider, "evidence", true, EVIDENCE_TURN_MS);
+    const refreshTurn = (guidance = "") => resumeEvidenceTurn("Updating evidence", async (continuation) => {
+      const text = await turn(`${prompt}${guidance ? `\n\n${guidance}` : ""}\n\n${continuation}`, builderProvider, "evidence", true, EVIDENCE_TURN_MS);
       await completeReply(text, EVIDENCE_TURN_MS, "evidence");
       return text;
     }, say);
+    const reply = await refreshTurn();
     // the comment is rebuilt from the manifest, so an unchanged manifest leaves the comment alone
     const checked = (await readPr(job.repo, pr).then((s) => s.headSha, () => head)) || head;
     if (evidenceCurrent(reply)) {
@@ -1020,9 +1041,21 @@ export async function workTask(taskId: string): Promise<void> {
       log(task, "evidence still matches the code; nothing republished");
       return false;
     }
-    validateEvidence(task.worktree);
-    const verification = await resumeEvidenceTurn("Checking evidence", (continuation) => turn(`${VERIFY_EVIDENCE_PROMPT}\n\n${continuation}`, builderProvider, "evidence", false, EVIDENCE_CHECK_MS), say);
-    if (!evidenceApproved(verification)) throw new ProblemError({ where: "evidence", what: "The updated evidence did not pass its check", why: blockerBullets(stripAskUser(verification) || parseAskUser(verification).join(" ") || "No approval was returned.") });
+    // a failed check goes back to the capture agent with the checker's blockers, twice, before the owner is asked
+    const uiFiles = await changedUiFiles();
+    for (let tries = 0; ; tries++) {
+      let why: string[];
+      try {
+        validateEvidence(task.worktree, uiFiles);
+        const verification = await resumeEvidenceTurn("Checking evidence", (continuation) => turn(`${VERIFY_EVIDENCE_PROMPT}\n\n${continuation}`, builderProvider, "evidence", false, EVIDENCE_CHECK_MS), say);
+        if (evidenceApproved(verification)) break;
+        why = blockerBullets(stripAskUser(verification) || parseAskUser(verification).join(" ") || "No approval was returned.");
+      } catch (e) { why = blockerBullets((e as Error).message); }
+      log(task, `Updated evidence blocked: ${why.join(" ")}`);
+      if (tries >= EVIDENCE_FIX_TRIES) throw new ProblemError({ where: "evidence", what: `The updated evidence did not pass its check after ${tries + 1} tries`, why });
+      await note(`🔁 Updated evidence failed its check; fixing it automatically (try ${tries + 2} of ${EVIDENCE_FIX_TRIES + 1}):\n${why.map((l) => `• ${l}`).join("\n")}`);
+      await refreshTurn(`The updated evidence failed its check. Fix exactly these, recapture what they name, and keep every capture that was fine:\n${why.map((l) => `- ${l}`).join("\n")}`);
+    }
     const cost = loadState().tasks.find((t) => t.id === taskId)?.cost;
     const published = await retryEvidencePublication(() => publishEvidence({ worktree: task.worktree, repo: job.repo, ticket: task.ticket, pr, prUrl: prUrl!, source, clickupKey: state.clickupKey, cost, timing: { startedAt: task.startedAt, endedAt: saved.evidenceValidatedAt ?? Date.now() }, gate, head: checked }), say);
     if (!published?.prComment) throw new ProblemError({ where: "evidence", what: "The updated evidence was not published to the PR" });

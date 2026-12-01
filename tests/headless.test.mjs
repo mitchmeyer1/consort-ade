@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { claimComment, claimedByOther, claimHeld, claimOf, githubLoginOf, matchesFilters, parseAskUser, prReadiness, replyAfter, reviewRotation, stripAskUser, suggestReviewers, taskStep } from '../src/shared/headless.ts';
+import { uiFilesOf, VERIFY_EVIDENCE_PROMPT, blockerBullets as checkerBullets, evidenceProblems as evidenceIssues, EVIDENCE_PROMPT as evidencePrompt, parseEvidenceManifest as readManifest } from '../src/shared/headless.ts';
 import { shipPrompt } from '../src/shared/shipPrompt.ts';
 import { newShipFeature } from '../src/shared/ship.ts';
 
@@ -210,7 +211,7 @@ test('the evidence manifest is read leniently and rendered as a PR comment with 
   assert.deepEqual(legacy.stories.map((s) => [s.actor, s.story]), [['user', 'API responds']], 'a manifest written before user stories called the list checks');
   assert.match(evidenceMarkdownForPr(legacy, {}, 'u', 'r'), /### Other captures\n\n\*\*Loose\*\*/);
   const p = EVIDENCE_PROMPT({ helper: '/w/.consort/tools/screenshot.cjs', ticketUrl: 'T', prUrl: 'P', worktree: '/w' });
-  assert.match(p, /seed a local database/);
+  assert.match(p, /Seed a local database/);
   assert.match(p, /--text "<title>"/);
   assert.match(p, /--erd "<title>"/);
   assert.match(p, /Only what a user or a scheduled job does in production is a story/);
@@ -610,4 +611,24 @@ test('evidence failures say which story and which field, and a numbered verifier
   assert.equal(bullets.length, 2, bullets.join('|'));
   assert.match(bullets[0], /^Story 42 .*invoice_attempts is 3/);
   assert.match(bullets[1], /^Item "member-charges\.png"/);
+});
+
+test('a change to a page needs a browser screenshot of it, and API output drawn as a picture does not count', () => {
+  const story = { actor: 'user', story: 'An admin opens Jobs → the deploy run shows', status: 'passed', expected: 'row', observed: 'row', items: ['Run'] };
+  const text = readManifest({ status: 'passed', kind: 'backend', summary: 's', stories: [story], items: [{ title: 'Run', image: 'run.png', text: '{"ok":true}' }] });
+  assert.deepEqual(evidenceIssues(text), [], 'no page changed: text proof is fine');
+  const issues = evidenceIssues(text, ['web/src/pages/Jobs.jsx', 'web/src/pages/JobDetail.jsx']);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /edits pages \(Jobs\.jsx, JobDetail\.jsx\) but no story has a screenshot/);
+  const shot = readManifest({ status: 'passed', kind: 'frontend', summary: 's', stories: [story], items: [{ title: 'Run', image: 'jobs.png' }] });
+  assert.deepEqual(evidenceIssues(shot, ['web/src/pages/Jobs.jsx']), []);
+  assert.deepEqual(uiFilesOf(['web/src/Jobs.jsx', 'web/src/Jobs.test.jsx', 'api/jobs.ts', 'web/__tests__/x.tsx', 'web/app.css']), ['web/src/Jobs.jsx', 'web/app.css']);
+  const p = evidencePrompt({ helper: 'h', ticketUrl: 't', prUrl: 'p', worktree: 'w', uiFiles: ['web/src/Jobs.jsx'] });
+  assert.match(p, /edits pages a user sees \(web\/src\/Jobs\.jsx\), so the evidence must include browser screenshots/);
+});
+
+test('the checker writes one BLOCKER line per problem and only those reach the owner', () => {
+  assert.match(VERIFY_EVIDENCE_PROMPT, /BLOCKER: <story number or "missing story"> — <what is wrong, one plain sentence> — <what to capture or fix>/);
+  const verdict = 'I read all 17 images and checked the diagram. Verified every story against the diff; all six hold up. Two notes that are not blockers.\n\nBLOCKER: Story 4 — the diagram names a mono_jobs table that does not exist — redraw it with the jobs collection.\nBLOCKER: missing story — no screenshot of the Jobs page — screenshot the deploy run on Jobs.';
+  assert.deepEqual(checkerBullets(verdict), ['Story 4 — the diagram names a mono_jobs table that does not exist — redraw it with the jobs collection.', 'missing story — no screenshot of the Jobs page — screenshot the deploy run on Jobs.']);
 });

@@ -1182,3 +1182,30 @@ test('a downgraded task reviews off Fable and Astra', async () => {
   await assert.rejects(h.work(), e => e === halt);
   assert.ok(seen.length && seen.every(m => !cliModels.isFrontierModel(m)), `review ran on ${seen}`);
 });
+
+test('a failed evidence check goes back to the capture agent with its BLOCKER lines, twice, before the owner is asked', async () => {
+  const captures = [];
+  let inspections = 0;
+  const h = harness({ task: { reviewsDone: 3, evidenceValidatedAt: undefined }, turn: o => {
+    if (!o.prompt.includes(headless.VERIFY_EVIDENCE_PROMPT)) { captures.push(o.prompt); return { text: '' }; }
+    return { text: ++inspections < 3 ? 'I checked all 9 images.\nBLOCKER: Story 2 — no screenshot of the Jobs page — screenshot the deploy run on Jobs.' : '[evidence-approved]' };
+  }, onReply: () => { throw new Error('must not wait on Slack'); } });
+  await h.work();
+  assert.equal(captures.length, 3);
+  assert.match(captures[1], /Fix exactly these[\s\S]*- Story 2 — no screenshot of the Jobs page — screenshot the deploy run on Jobs\./);
+  assert.ok(h.events.some(e => /^ticket comment:🔁 Evidence check failed; fixing it automatically \(try 2 of 3\)/.test(e)));
+  assert.ok(!h.messages.some(m => /Evidence blocked/.test(m.text)), 'the owner is not asked');
+  assert.ok(h.task.evidenceValidatedAt);
+});
+
+test('after three failed checks the owner gets only the BLOCKER lines, not the agent narration', async () => {
+  const h = harness({ task: { reviewsDone: 3, evidenceValidatedAt: undefined }, turn: o => {
+    if (!o.prompt.includes(headless.VERIFY_EVIDENCE_PROMPT)) { o.onText('Verified every story against the diff; all six hold up'); return { text: '' }; }
+    return { text: 'Verified every story against the diff.\nBLOCKER: Story 4 — the diagram names a mono_jobs table that does not exist — redraw it with the jobs collection.' };
+  }, onReply: () => { throw halt; } });
+  await assert.rejects(h.work(), e => e === halt);
+  const report = h.messages.find(m => /Evidence blocked after 3 tries/.test(m.text));
+  assert.ok(report, 'the owner is asked after three tries');
+  assert.match(report.text, /• Story 4 — the diagram names a mono_jobs table that does not exist — redraw it with the jobs collection\./);
+  assert.doesNotMatch(report.text, /Last seen|all six hold up/);
+});

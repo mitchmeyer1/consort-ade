@@ -399,6 +399,9 @@ export const brief = (text: string, max: number): string => {
  * the first few kept. The owner reads this on a phone.
  */
 export function blockerBullets(text: string, max = 5): string[] {
+  // the checker's own one-line blockers, when it wrote them, are the whole message
+  const lines = [...text.matchAll(/^\s*[-*]?\s*BLOCKER:\s*(.+)$/gim)].map((m) => brief(m[1]!.replace(/\*\*|__/g, "").trim(), 300)).filter(Boolean);
+  if (lines.length) return lines.slice(0, max);
   const clean = text.replace(/\[evidence-approved\]/g, "").replace(/^Evidence inspection did not pass:\s*/i, "").replace(/\*\*|__/g, "").replace(/\s+/g, " ").trim();
   // a numbered list ("1. Story 42 is contradicted… 2. …") is the real reasons: one bullet per number, kept whole
   const numbered = clean.split(/(?:^|\s)\d{1,2}[.)]\s+(?=["“`(A-Z])/);
@@ -770,18 +773,24 @@ export function parseEvidenceManifest(raw: unknown): EvidenceManifest | undefine
   return { ...(r.status === "passed" || r.status === "blocked" ? { status: r.status } : {}), ...(stories ? { stories } : {}), ...(Array.isArray(r.blockers) ? { blockers: r.blockers.map(String) } : {}), kind, summary: typeof r.summary === "string" ? r.summary.trim() : "", seeded: typeof r.seeded === "string" ? r.seeded.trim() : undefined, items };
 }
 
+/** the changed files a user sees in a browser: pages, components and their styles, not their tests */
+export const uiFilesOf = (paths: string[]): string[] =>
+  paths.filter((p) => /\.(jsx|tsx|vue|svelte|html|css|scss)$/i.test(p) && !/(?:^|\/)(?:__tests__|tests?|e2e|stories)\/|\.(?:test|spec|stories)\.[a-z]+$/i.test(p));
+
 /** a capture of the running app: an image that is neither a diagram nor rendered text */
 const isScreenshot = (i: EvidenceItem) => !!i.image && !i.diagram && !i.text;
 
 /** A capture is not proof until every user story passes, points to real output, and nothing is shown that is not part of a story. */
-export function evidenceProblems(m: EvidenceManifest | undefined): string[] {
+export function evidenceProblems(m: EvidenceManifest | undefined, uiFiles: string[] = []): string[] {
   if (!m) return ["No readable evidence manifest was written."];
   const issues: string[] = [];
+  // a change to a page is proven by a screenshot of that page in the running app, never by API output drawn as a picture
+  if (uiFiles.length && !m.items.some(isScreenshot)) issues.push(`This change edits pages (${uiFiles.slice(0, 4).map((f) => f.split("/").pop()).join(", ")}${uiFiles.length > 4 ? ", …" : ""}) but no story has a screenshot of them: open each page in the running app and screenshot every step a user takes and the result.`);
   if (m.status !== "passed") issues.push("Evidence has not passed.");
   if (m.blockers?.length) issues.push(...m.blockers);
   if (!m.summary.trim()) issues.push("Evidence needs a summary of the working result.");
   if (!m.items.length) issues.push("Evidence contains no captures or output.");
-  if (m.kind !== "backend" && !m.items.some(isScreenshot)) issues.push("Frontend evidence needs screenshots of the working feature.");
+  else if (m.kind !== "backend" && !m.items.some(isScreenshot)) issues.push("Frontend evidence needs screenshots of the working feature.");
   if (!m.stories?.length) issues.push("User stories are missing.");
   (m.stories ?? []).forEach((c, n) => {
     // name the story and the exact field at fault, so the owner and the next turn know what to fix
@@ -807,9 +816,11 @@ export const USER_STORY_RULES = `A user story is one thing that happens in produ
 - "cron": a job on a schedule. "Every day at 7 AM, Mono matches newly enrolled members to their Elation charts."
 Only what a user or a scheduled job does in production is a story. A test run, a typecheck, a migration, a seed script, a refactor, or a command only a developer would type is never a story and never an item; mention passing tests in one sentence of the summary at most. Name the real page, button, schedule, table and result in the story, in plain words a reviewer who has not read the diff can follow.`;
 
-export const EVIDENCE_PROMPT = (i: { helper: string; ticketUrl: string; prUrl: string; worktree: string; repoRoot?: string; /** the PHI/PII guard is on: rows come from the task's own seeded database only */ phi?: boolean }) => `## This turn: user stories that show the feature working, for the people who will merge it
+export const EVIDENCE_PROMPT = (i: { helper: string; ticketUrl: string; prUrl: string; worktree: string; repoRoot?: string; /** the PHI/PII guard is on: rows come from the task's own seeded database only */ phi?: boolean; /** changed pages and components: each needs a screenshot in the running app */ uiFiles?: string[] }) => `## This turn: user stories that show the feature working, for the people who will merge it
 
 The PR has been through Consort's review rounds. Before it goes to human reviewers, produce proof a reviewer can look at without running anything, and write it to ${EVIDENCE_DIR}/ in this worktree with a manifest at ${EVIDENCE_MANIFEST}.
+
+Reviewers want to see the workflow the way a user sees it: screenshots of the real app, one per step, ending on the result.${i.uiFiles?.length ? ` This change edits pages a user sees (${i.uiFiles.join(", ")}), so the evidence must include browser screenshots of those pages in the running app, with the data this change produces on screen. API responses, database rows or logs drawn as pictures never stand in for a page.` : ""} Use text captures and diagrams only for what has no screen: a scheduled job's run, or another system calling an API.
 
 The proof is a list of user stories. ${USER_STORY_RULES}
 
@@ -822,7 +833,7 @@ If blocked, stop and ask the owner with [ask-user: <specific blocker and what yo
 An existing required key covered by the sub-dollar allowance can be used without asking again. For a missing credential, determine its exact env variable and the app's env-file convention from the repo. Ask the owner to add that variable to ${i.repoRoot ?? "the repository root on the Consort machine"}/.env (or the repository's documented root env file), then confirm in Slack. Never ask for a secret in Slack. Only after that confirmation, copy the required named variable from the root env file into the worktree's appropriate ignored env file, preserve unrelated settings, restart the app, and rerun the blocked flow. Never print, post, screenshot, or commit env values, and never copy the entire root env file. Do not copy production secrets that the local feature does not require.
 
 How to capture each kind of story:
-- **A person on a screen:** seed a local database with data that exercises the feature (use the repo's own seed or fixture scripts, migrations and docker-compose if it has them; invent plausible data where it has none), start the app locally, do what the person would do, and take a screenshot of each step and of the result. Take them with the helper: \`node ${i.helper} <url> [width height]\` captures a page to a PNG and prints its path; move or copy each PNG into ${EVIDENCE_DIR}/ with a descriptive file name. Stop the app and any containers when done.
+- **A person on a screen:** the story is told in screenshots of the real app, not in API output. Seed a local database with data that exercises the feature (use the repo's own seed or fixture scripts, migrations and docker-compose if it has them; invent plausible data where it has none), start the app locally, do what the person would do, and take a screenshot of each step and of the result. Take them with the helper: \`node ${i.helper} <url> [width height]\` captures a page to a PNG and prints its path; move or copy each PNG into ${EVIDENCE_DIR}/ with a descriptive file name. Stop the app and any containers when done.
 - **A scheduled job:** there is no screen, so show two things. First, run the job for real against the seeded local database the way the schedule would start it, and capture what it changed: the rows before and after${i.phi ? " (from this task's seeded local database only, never a warehouse or real member rows)" : ""}, the messages or calls it sent. Save that as text in an item, and also as a picture: pipe the text to \`node ${i.helper} --text "<title>" > ${EVIDENCE_DIR}/<name>.png\`. Second, generate a diagram of how the data and logic work, as its own item with "diagram": true: write a JSON file describing the tables the job reads and writes, how they relate, and the steps it takes in order, then run \`node ${i.helper} --erd "<title>" < <file>.json > ${EVIDENCE_DIR}/<name>.png\`. The JSON is { "steps": ["<what happens first, naming the schedule>", "<next>"], "tables": [{ "name": "<table>", "note": "<read or written, and when>", "columns": ["id PK", "member_id FK", "<only the columns this job touches>"] }], "relations": [{ "from": "<table>.<column>", "to": "<table>.<column>", "label": "<how they relate>" }] }. Take table and column names from the real schema, never invented. If the job's result also shows on a page, screenshot that page too.
 - **Another system calling in** (an API client, a webhook): make the real call and capture the request and the response as text, and as a picture with \`--text\`.
 
@@ -900,7 +911,7 @@ The branch changed after Consort published evidence on ${i.prUrl}. Someone readi
 If nothing in the manifest needed to change, end your reply with exactly ${EVIDENCE_CURRENT} (still do step 3). Otherwise end with one line per story or item you changed and why. If you cannot recapture something, ask the owner with [ask-user: <specific blocker and what you need>].`;
 
 /** A fresh agent independently checks artifacts rather than trusting the capture agent's summary. */
-export const VERIFY_EVIDENCE_PROMPT = `Independently verify ${EVIDENCE_MANIFEST} against .consort/ship/SPEC.md, TICKET.md, the diff, and the actual evidence files. Read every image using image tools and inspect command output. Do not trust manifest.status or prose claiming success. The manifest is a list of user stories. ${USER_STORY_RULES} Require that every way a user or a scheduled job meets this change in production has a story, that every acceptance criterion describing behavior is shown by a story, and that each story's captures show it working end to end with working external dependencies. A story or item that is not something a user or a scheduled job does in production (a test run, a typecheck, a migration, a developer command) means evidence is blocked until it is removed. A "cron" story needs its real run output and a generated diagram whose tables, columns and steps match the code; a diagram that names a table or column the schema does not have, or skips a step the job takes, is a blocker. API KEY REQUIRED tiles, error pages, missing credentials, failed stories, placeholder output, or unproven criteria mean evidence is blocked. Failure diagnostics do not prove a working feature. Do not edit the manifest or publish anything. If every story is proven, reply with exactly [evidence-approved]. Otherwise explain the concrete blockers, naming any required env variable without its value. Consort will ask the owner on Slack and retry; never waive a requirement.`;
+export const VERIFY_EVIDENCE_PROMPT = `Independently verify ${EVIDENCE_MANIFEST} against .consort/ship/SPEC.md, TICKET.md, the diff, and the actual evidence files. Read every image using image tools and inspect command output. Do not trust manifest.status or prose claiming success. The manifest is a list of user stories. ${USER_STORY_RULES} Require that every way a user or a scheduled job meets this change in production has a story, that every acceptance criterion describing behavior is shown by a story, and that each story's captures show it working end to end with working external dependencies. A story or item that is not something a user or a scheduled job does in production (a test run, a typecheck, a migration, a developer command) means evidence is blocked until it is removed. A "cron" story needs its real run output and a generated diagram whose tables, columns and steps match the code; a diagram that names a table or column the schema does not have, or skips a step the job takes, is a blocker. API KEY REQUIRED tiles, error pages, missing credentials, failed stories, placeholder output, or unproven criteria mean evidence is blocked. Failure diagnostics do not prove a working feature. A page this change edits that no screenshot shows is a blocker; API output drawn as a picture does not show a page. Only block on what a reviewer would be misled by: a missing, failed or unproven story, a capture that does not show what it claims, or a diagram that does not match the code. Do not block on wording, style, comments in the code, or stories the spec says are out of scope. Do not edit the manifest or publish anything. If every story is proven, reply with exactly [evidence-approved]. Otherwise end with one line per blocker, at most five, each exactly: BLOCKER: <story number or "missing story"> — <what is wrong, one plain sentence> — <what to capture or fix>. Name any required env variable without its value. The capture agent gets these lines and fixes them; never waive a requirement.`;
 
 export type EvidenceTiming = { startedAt: number; endedAt: number };
 /** Wall-clock task time through verified evidence, including pauses. */

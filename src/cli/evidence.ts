@@ -163,9 +163,9 @@ export function readManifest(worktree: string): EvidenceManifest | undefined {
 }
 
 /** Reject incomplete manifests and missing/empty captures before any success comment is published. */
-export function validateEvidence(worktree: string): EvidenceManifest {
+export function validateEvidence(worktree: string, uiFiles: string[] = []): EvidenceManifest {
   const manifest = readManifest(worktree);
-  const issues = evidenceProblems(manifest);
+  const issues = evidenceProblems(manifest, uiFiles);
   if (issues.length) throw new Error(issues.join(" "));
   const dir = realpathSync(join(worktree, EVIDENCE_DIR));
   for (const item of manifest!.items) {
