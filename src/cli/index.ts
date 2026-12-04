@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { canClaimSentryTicket, sentryWorkerJob } from "./sentryCapacity";
-import { availableTaskSlots } from "./capacity";
+import { availableReviewSlots, availableTaskSlots } from "./capacity";
 import { EFFORT_LEVELS, isEffortLevel } from "../shared/cliTurnPolicy.ts";
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -668,7 +668,7 @@ async function daemon() {
         }
         if (job.source === "review") {
           // PRs assigned to the reviewer or asking it for a review: one review task per PR head (cli/reviewJob.ts)
-          const prs = await scanReviews(job, availableTaskSlots(loadState(), job));
+          const prs = await scanReviews(job, availableReviewSlots(loadState(), job));
           for (const pr of prs) {
             const fresh = loadState();
             const task = newReviewTask(job, pr, Date.now());

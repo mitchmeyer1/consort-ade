@@ -6,6 +6,8 @@ const open = (task: Task) => ["working", "waiting", "monitoring"].includes(task.
 const positive = (value: number | undefined, fallback: number) => Number.isInteger(value) && value! > 0 ? value! : fallback;
 export const openTaskLimit = (job: Job) => positive(job.maxOpenTasks, Math.max(8, job.maxParallel * 4));
 export const environmentLimit = (job: Job) => positive(job.maxEnvironments, openTaskLimit(job));
+/** a review waiting on the owner's word or on the author's next push runs no AI: only reviews in progress use a review scanner's slots */
+export const availableReviewSlots = (state: CliState, job: Job) => Math.max(0, openTaskLimit(job) - state.tasks.filter(t => t.jobId === job.id && t.status === "working").length);
 export const availableTaskSlots = (state: CliState, job: Job) => Math.max(0, Math.min(openTaskLimit(job) - state.tasks.filter(t => t.jobId === job.id && open(t)).length, positive(state.capacity?.maxOpenTasks, 32) - state.tasks.filter(open).length));
 
 /** the lease the covered analyst takes (cli/covered.ts); it is not one of the subscription accounts */

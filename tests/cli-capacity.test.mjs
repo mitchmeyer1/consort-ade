@@ -249,3 +249,11 @@ test('a turn waiting on a login whose slots stay full gives up after its wait, s
   capacity.releaseAgentTurn('u',held);
   assert.equal(await capacity.withAgentTurn('t','a',async()=>'ran',1,300),'ran');
 });
+
+test('a review scanner counts only reviews in progress: ones waiting on the owner or the author leave room for a new PR', () => {
+  const job = { id: 'r', source: 'review', maxParallel: 4, maxOpenTasks: 2 };
+  const tasks = [{ jobId: 'r', status: 'waiting' }, { jobId: 'r', status: 'monitoring' }, { jobId: 'r', status: 'done' }];
+  assert.equal(capacity.availableTaskSlots({ tasks, jobs: [job] }, job), 0, 'the ticket rule would block it');
+  assert.equal(capacity.availableReviewSlots({ tasks, jobs: [job] }, job), 2);
+  assert.equal(capacity.availableReviewSlots({ tasks: [...tasks, { jobId: 'r', status: 'working' }, { jobId: 'r', status: 'working' }], jobs: [job] }, job), 0);
+});
