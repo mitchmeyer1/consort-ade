@@ -49,6 +49,8 @@ export type Job = {
   source: "clickup" | "github" | "sentry" | "review";
   /** review scanners: the GitHub login whose assigned or requested PRs get an automatic review (cli/reviewJob.ts) */
   reviewer?: string;
+  /** ticket scanners: the only GitHub logins Consort picks reviewers from for this scanner's PRs; empty or unset = the changed files' contributors */
+  reviewers?: string[];
   sentryProducerId?: string;
   sentry?: import("../shared/sentryScanner.ts").SentryScannerConfig;
   /** absolute path of the repository checkout on this machine (on its base branch) */

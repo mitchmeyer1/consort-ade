@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
-import { githubLoginOf, reviewersWithoutApproval, suggestReviewers } from "../shared/headless.ts";
+import { allowedReviewers, githubLoginOf, reviewersWithoutApproval, suggestReviewers } from "../shared/headless.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { PrState } from "../shared/headless";
@@ -129,8 +129,8 @@ export async function adjacentCodeAuthors(worktree: string, base: string): Promi
   return [...owners.values()].sort((a, b) => b.lines - a.lines);
 }
 
-/** Rank adjacent-line owners first, then changed-file and neighboring-directory contributors. */
-export async function reviewerSuggestions(worktree: string, base: string, exclude: string[]): Promise<string[]> {
+/** Rank adjacent-line owners first, then changed-file and neighboring-directory contributors. With an allow list, only its logins are returned. */
+export async function reviewerSuggestions(worktree: string, base: string, exclude: string[], allow?: string[]): Promise<string[]> {
   const [shortlog, name, adjacent, nearby] = await Promise.all([
     shortlogForBranch(worktree, base).catch(() => ""),
     gh(worktree, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]).then((s) => s.trim()),
@@ -162,5 +162,5 @@ export async function reviewerSuggestions(worktree: string, base: string, exclud
   }
   const blamed = [...scores].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([login]) => login);
   const neighbors = suggestReviewers(nearby, exclude, 100).map(n => known.get(n.toLowerCase())).filter((n): n is string => !!n);
-  return [...new Set([...blamed, ...touched, ...neighbors, ...contributors.map((r) => r.login!)])].slice(0, 2);
+  return allowedReviewers([...new Set([...blamed, ...touched, ...neighbors, ...contributors.map((r) => r.login!)])], allow, exclude).slice(0, 2);
 }

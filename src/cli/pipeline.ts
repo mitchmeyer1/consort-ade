@@ -982,6 +982,12 @@ export async function workTask(taskId: string): Promise<void> {
   const me = await whoAmI(job.repo);
   let requested = loadState().tasks.find((t) => t.id === taskId)?.reviewersRequested;
   let requestError: string | undefined;
+  const allowList = (job.reviewers ?? []).filter(Boolean);
+  if (requested?.length && allowList.length && requested.some((n) => !allowList.some((a) => a.toLowerCase() === n.toLowerCase()))) {
+    await say(`✅ The saved reviewers include someone outside this scanner's reviewer list (${allowList.map((n) => "@" + n).join(", ")}); picking from the list.`);
+    updateTask(taskId, { reviewersRequested: undefined });
+    requested = undefined;
+  }
   if (requested?.length) {
     const valid = await validateReviewers(job.repo, requested);
     if (valid.length !== 2) {
@@ -992,14 +998,14 @@ export async function workTask(taskId: string): Promise<void> {
   }
   const excludedReviewers = [me, beforeReview.author ?? ""].filter(Boolean);
   while (!requested || requested.length < 2) {
-    const suggested = await reviewerSuggestions(task.worktree, `origin/${job.base}`, excludedReviewers).catch((e) => { requestError = `Contributor lookup failed: ${(e as Error).message}`; return []; });
+    const suggested = await reviewerSuggestions(task.worktree, `origin/${job.base}`, excludedReviewers, allowList).catch((e) => { requestError = `Contributor lookup failed: ${(e as Error).message}`; return []; });
     const candidates = [...new Set(suggested)].filter((n) => !excludedReviewers.some((login) => login.toLowerCase() === n.toLowerCase()) && /^[A-Za-z0-9-]+$/.test(n));
-    const names = candidates.length === 2 && !requestError ? candidates : parseReviewerReply(await ask([`Which two GitHub reviewers? Reply with @login1 @login2. ${requestError ?? "The changed files' contributors gave fewer than two."}`]));
+    const names = candidates.length === 2 && !requestError ? candidates : parseReviewerReply(await ask([`Which two GitHub reviewers? Reply with @login1 @login2. ${requestError ?? (allowList.length ? `This scanner's reviewer list (${allowList.map((n) => "@" + n).join(", ")}) has fewer than two people besides the PR author.` : "The changed files' contributors gave fewer than two.")}`]));
     const unique = [...new Set(names)].filter((n) => !excludedReviewers.some((login) => login.toLowerCase() === n.toLowerCase()) && /^[A-Za-z0-9-]+$/.test(n));
     if (unique.length !== 2) { requestError = "I need exactly two distinct GitHub logins, excluding the PR author."; continue; }
     const verified = await validateReviewers(job.repo, unique);
     if (verified.length !== 2) { requestError = "Those logins do not identify two people with repository access. Use two @GitHub logins."; continue; }
-    if (candidates.length === 2 && !requestError) await note(slackLines.reviewerPick(candidates));
+    if (candidates.length === 2 && !requestError) await note(slackLines.reviewerPick(candidates, allowList.length > 0));
     let sent: string[];
     try { sent = await requestReviewers(job.repo, pr, unique); }
     catch (e) { requestError = `GitHub rejected the review request: ${(e as Error).message}`; continue; }

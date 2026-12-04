@@ -28,7 +28,7 @@ import { findBrowser } from "./evidence";
 
 const run = promisify(execFile);
 
-import { chooseFrom, clickupListIdFrom, clickupScopeFrom, masked, slackUserIdFrom, type ClickupScope } from "../shared/headless.ts";
+import { chooseFrom, clickupListIdFrom, clickupScopeFrom, masked, parseLoginList, slackUserIdFrom, type ClickupScope } from "../shared/headless.ts";
 export { chooseFrom, clickupListIdFrom, slackUserIdFrom };
 /** the default name for a new scanner: Consort Watcher, numbered once there is more than one */
 export const scannerName = (s: Pick<CliState, "jobs">) => (s.jobs.length ? `Consort Watcher ${s.jobs.length + 1}` : "Consort Watcher");
@@ -148,6 +148,13 @@ export function createAccount(s: CliState, provider: Account["provider"], name: 
 }
 
 
+/** Ask which GitHub logins this scanner's PRs may request reviews from (an allow list); empty keeps the changed files' contributors. */
+async function askReviewers(ask: Ask, current?: string[]): Promise<string[] | undefined> {
+  console.log(dim("Reviewers: the people in this project Consort asks for PR reviews. It picks two from this list, preferring whoever knows the changed code; nobody outside it is auto-requested (leave out contractors). Empty = the changed files' contributors."));
+  const list = parseLoginList(await ask("GitHub logins to request reviews from (comma-separated; empty for contributors)", current?.length ? { default: current.join(", ") } : {}));
+  return list.length ? list : undefined;
+}
+
 /**
  * The scanner questions, one kind after another until the owner stops: shared by `setup` and the
  * `scanners add clickup|github|review|sentry` wizard. `first` skips the "which source" question once.
@@ -245,6 +252,7 @@ async function addScanners(ask: Ask, first?: string): Promise<void> {
       const n = await run("gh", ["issue", "list", "--state", "open", "--limit", "5", "--json", "number"], { cwd: job.repo, timeout: 30_000 }).then((r) => JSON.parse(r.stdout).length, () => -1);
       console.log(n >= 0 ? ok(`gh can list issues here (${n} open among the first five)`) : bad("gh cannot list issues in this repo"));
     }
+    job.reviewers = await askReviewers(ask);
     job.everyMinutes = Number(await ask("Scan every N minutes", { default: "1" })) || 1;
     job.maxParallel = Number(await ask("Tickets this scanner works on at once", { default: "2" })) || 2;
     console.log(dim("An easy-ticket scanner never uses the frontier models (Fable, Astra): Opus or Sol plans, Sonnet or a lighter Codex model builds. Cheaper, for small well-scoped tickets; give it its own tag."));
@@ -359,8 +367,13 @@ export async function runSetup(): Promise<void> {
     for (const j of [...s.jobs]) {
       const scope = j.scope ? `${j.scope.kind} ${j.scope.id}` : j.listId ? `list ${j.listId}` : "issues";
       const f = [j.filters.tags?.length ? `tags ${j.filters.tags.join("/")}` : "", j.filters.statuses?.length ? `status ${j.filters.statuses.join("/")}` : ""].filter(Boolean).join(", ");
-      if (!(await keep(ask, `scanner "${j.name}"`, `${j.source} ${scope} → ${j.repo} (${j.base})${f ? `; ${f}` : ""}; every ${j.everyMinutes} min`))) {
+      const who = j.source === "clickup" || j.source === "github" ? `; reviewers ${j.reviewers?.length ? j.reviewers.map((n) => "@" + n).join(", ") : "from contributors"}` : "";
+      if (!(await keep(ask, `scanner "${j.name}"`, `${j.source} ${scope} → ${j.repo} (${j.base})${f ? `; ${f}` : ""}; every ${j.everyMinutes} min${who}`))) {
         s = loadState(); s.jobs = s.jobs.filter((x) => x.id !== j.id); saveState(s); console.log(`scanner "${j.name}" removed`);
+      } else if (who && !(await yes(ask, "Keep its reviewer list?", true))) {
+        const reviewers = await askReviewers(ask, j.reviewers);
+        s = loadState(); const saved = s.jobs.find((x) => x.id === j.id); if (saved) saved.reviewers = reviewers; saveState(s);
+        console.log(ok(`scanner "${j.name}" reviewers: ${reviewers?.length ? reviewers.map((n) => "@" + n).join(", ") : "from contributors"}`));
       }
     }
     if (!s.jobs.length || await yes(ask, "Add another scanner? (a ClickUp worker, GitHub worker, Sentry ticket producer, or automatic PR reviews)", false)) {

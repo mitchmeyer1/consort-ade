@@ -241,6 +241,19 @@ export function suggestReviewers(shortlog: string, exclude: string[], max = 2): 
   rows.sort((a, b) => b.n - a.n);
   return rows.slice(0, max).map((r) => githubLoginOf(r.email) ?? r.name);
 }
+/** Keep only a scanner's allowed reviewers: ranked picks that are on the list first, then the rest of the list in its own order. No list = the ranking as is. */
+export function allowedReviewers(ranked: string[], allow: string[] | undefined, exclude: string[] = []): string[] {
+  const out = (names: string[]) => names.filter((n) => !exclude.some((x) => x && x.toLowerCase() === n.toLowerCase()));
+  const list = (allow ?? []).map((n) => n.trim().replace(/^@/, "")).filter(Boolean);
+  if (!list.length) return out(ranked);
+  const byLower = new Map(list.map((n) => [n.toLowerCase(), n]));
+  const picked = ranked.map((n) => byLower.get(n.toLowerCase())).filter((n): n is string => !!n);
+  return out([...new Set([...picked, ...list])]);
+}
+/** Parse a comma or space separated list of GitHub logins, e.g. "@a, b c". */
+export function parseLoginList(text: string): string[] {
+  return [...new Set(text.split(/[\s,]+/).map((n) => n.trim().replace(/^@/, "")).filter((n) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(n)))];
+}
 /** Slack reviewer answers must be exactly two logins, never words extracted from prose. */
 export function parseReviewerReply(text: string): string[] {
   const explicit = [...text.matchAll(/(?:^|\s|,)@([A-Za-z0-9-]+)/g)].map(m => m[1]);
@@ -380,7 +393,7 @@ export const slackLines = {
   },
   watching: (minutes: number) => `✅ Watching the PR (every ${minutes}m). I answer review comments and ping you when it is mergeable`,
   answered: (n: number, open: number) => `✅ Answered ${n} review comment${n === 1 ? "" : "s"}${open ? `; ${open} still open` : ""}`,
-  reviewerPick: (logins: string[]) => `✅ Reviewers from the changed files' contributors: ${logins.map((l) => `@${l}`).join(", ")}`,
+  reviewerPick: (logins: string[], fromList = false) => `✅ Reviewers ${fromList ? "from this scanner's reviewer list" : "from the changed files' contributors"}: ${logins.map((l) => `@${l}`).join(", ")}`,
   prClosed: (state: string) => `✅ PR ${state}. Done`,
   rebooted: (stage: string) => `✅ Rebooted by you at *${stage}*. ${stage === "Grilling" ? "Grilling again with fresh research" : "Checking where the last run got to, then continuing"}`,
   working: (line: string) => `✅ Working: ${brief(line, 200)}`,
